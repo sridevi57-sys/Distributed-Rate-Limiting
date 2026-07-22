@@ -1,5 +1,6 @@
 const express = require('express');
 const helloRouter = require('./routes/hello');
+const rateLimiter = require('./middleware/rateLimiter');
 
 const app = express();
 
@@ -8,6 +9,9 @@ app.set('trust proxy', true);
 
 // Body parser middleware
 app.use(express.json());
+
+// Apply rate limiter globally
+app.use(rateLimiter);
 
 // Routes
 app.use('/', helloRouter);
