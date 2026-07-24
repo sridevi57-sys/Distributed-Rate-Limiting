@@ -69,33 +69,6 @@ Instead of rigid intervals, requests are measured on a sliding scale relative to
 
 ---
 
-## Core Interview Q&A
-
-### 1. Why is Fixed Window unfair?
-Fixed Window segments time into absolute, discrete buckets (e.g., 10:00-10:01). Since the counter resets at the exact edge of the window, a client can execute their entire quota at `10:00:59` and again at `10:01:01`. This allows 20 requests in 2 seconds, which defeats the purpose of rate limiting and creates unfair spikes of load on upstream servers.
-
-### 2. Why does Sliding Window use a Redis Sorted Set?
-To enforce a rolling window, we must log when past requests arrived so we can determine if they fall within the current $W$-second sliding interval. A Redis Sorted Set (ZSET) is the perfect data structure for this:
-- We can store each request with its arrival time as the **score**.
-- We can use `ZREMRANGEBYSCORE` to remove all logs older than the current sliding boundary (`now - WINDOW`).
-- We can use `ZCARD` to count how many requests remain inside the window.
-
-### 3. Why is `INCR` enough for Fixed Window but not for Sliding Window?
-Fixed Window only counts occurrences inside a static bucket (e.g., `rl:fixed:clientIP:minute_index`). Because the bucket boundary is predefined, a single, atomic counter increment (`INCR`) is enough to keep track of total requests. 
-Sliding Window, however, has a dynamic window boundary that moves with every millisecond. We cannot just increment a single number because we must know the exact arrival time of each individual past request to check if it has slid out of the active window yet.
-
-### 4. Why did you choose Redis instead of an in-memory `Map`?
-An in-memory `Map` lives inside the RAM of a single Node.js process. This approach fails in production environments for two reasons:
-1. **No Shared State**: In a distributed deployment with multiple Express instances behind a load balancer, they cannot share their local memory. A client could bypass the rate limit by hitting different servers.
-2. **State Loss**: If a server restarts, all rate-limiting history is lost.
-Redis provides a centralized, ultra-fast memory store that allows multiple application servers to share the same rate-limit state.
-
-### 5. What happens if two Express servers share the same Redis?
-Both servers will query and update the same key prefix `rl:global:${clientIp}`. Because Redis is single-threaded and operations are executed sequentially, the rate limiting state is globally coordinated. 
-Our use of Redis **pipelines** bundles multiple operations (`ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`, `EXPIRE`) into single-trip executions, which reduces network overhead and ensures correct atomic evaluation across multiple server instances.
-
----
-
 ## How to Test
 
 Ensure you have a local Redis server running on default port `6379`.
