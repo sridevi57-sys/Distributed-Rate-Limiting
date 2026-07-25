@@ -11,6 +11,14 @@ async function bootstrap() {
     await redis.connect();
     console.log('Connected to Redis');
 
+    // Redis PING check before accepting traffic
+    console.log('Sending PING to Redis...');
+    const pong = await redis.ping();
+    console.log(`Redis Ping Response: ${pong}`);
+    if (pong !== 'PONG') {
+      throw new Error(`Unexpected Redis response to PING: ${pong}`);
+    }
+
     // Attach error listener for post-startup transient Redis errors.
     // This prevents the application from crashing if Redis briefly disconnects.
     redis.on('error', (err) => {
