@@ -210,9 +210,3 @@ You should see a single key generated for the expensive endpoint:
 `rl:expensive:::1` (assuming localhost IP client).
 
 ---
-
-## 7. Future Production Improvements
-
-1. **Token Bucket & Leaky Bucket Strategies**: Add support for smoothing out traffic bursts using queueing or token consumption algorithms.
-2. **Lua Scripting**: Implement atomic checks using Redis Lua scripts (e.g., executing all Sliding Window commands inside an atomic server-side script) to eliminate transaction pipeline overhead.
-3. **Redis Cluster Mode**: Add support for client routing when Redis is partitioned across multiple instances.
