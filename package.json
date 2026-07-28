@@ -7,6 +7,7 @@
     "dev": "nodemon src/server.js",
     "start:a": "cross-env PORT=3000 INSTANCE_NAME=A node src/server.js",
     "start:b": "cross-env PORT=3001 INSTANCE_NAME=B node src/server.js",
+    "benchmark": "node scripts/benchmark.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -14,9 +15,12 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "autocannon": "^8.0.0",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
-    "ioredis": "^5.11.1"
+    "ioredis": "^5.11.1",
+    "swagger-jsdoc": "^6.3.0",
+    "swagger-ui-express": "^5.0.1"
   },
   "devDependencies": {
     "cross-env": "^10.1.0",

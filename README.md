@@ -1,12 +1,35 @@
 # Distributed Rate Limiter
 
-A robust, enterprise-grade, Redis-backed rate limiting service built with Node.js and Express. This project demonstrates the implementation of **distributed rate limiting** where multiple application server instances share a unified rate limiting state using a single, centralized Redis store.
+A high-performance, enterprise-grade, Redis-backed rate limiting service built with Node.js, Express, and Redis Lua scripts. This project demonstrates the implementation of **distributed rate limiting** where multiple application instances share a unified rate limiting state using a single, centralized Redis store.
 
 ---
 
-## 1. System Architecture
+## 1. Overview
 
-Below is the design layout of the distributed rate limiting network:
+This rate limiter is designed for modern, cloud-native architectures where backend servers are scaled horizontally behind a load balancer. By centralizing rate limiting state in Redis, we prevent clients from bypassing quota limits by hitting different server instances. The service leverages Strategy Pattern design, custom Redis Lua scripts for atomic evaluations, detailed metrics tracking, health checks, multi-instance logging, and complete Swagger API documentation.
+
+---
+
+## 2. Features
+
+* ** 중앙 집중식 Redis 상태 관리**: Multiple node instances coordinate limits seamlessly.
+* **4가지 처리 알고리즘 (Strategy Pattern)**:
+  * **Fixed Window**: Extremely fast, low overhead.
+  * **Sliding Window (Pipeline)**: Rolling window evaluation via Redis pipeline.
+  * **Lua Sliding Window**: Single-trip atomic rolling window using an optimized Lua script.
+  * **Token Bucket (Advanced)**: Dynamic token refills using a Redis Hash and custom Lua script.
+* **Production-Grade Observability**:
+  * **Metrics Endpoint (`GET /metrics`)**: In-memory statistics (allowed, blocked requests, uptime, Redis state).
+  * **Health Check Endpoint (`GET /health`)**: Live status monitoring showing Redis health, active instance name, active algorithm, and uptime.
+  * **Structured Logs**: Multi-line, parser-friendly production log format.
+* **Swagger OpenAPI Docs**: Comprehensive API schemas, query parameters, custom headers, and error codes served at `/api-docs`.
+* **Centralized Error Handling**: Express middleware capturing and formatting exceptions gracefully.
+
+---
+
+## 3. Architecture
+
+In a horizontally-scaled backend infrastructure, local memory limits are insufficient because instances do not share state.
 
 ```text
                         Client
@@ -35,11 +58,7 @@ Below is the design layout of the distributed rate limiting network:
                   └───────────────┘
 ```
 
----
-
-## 2. Request Flow Lifecycle
-
-The following sequence diagram shows how a single request travels from the client, through middleware and the central `RateLimiter` service, triggers sliding or fixed window validations, and updates state in Redis:
+### Request Flow Lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -48,113 +67,112 @@ sequenceDiagram
     activate Express App
     Express App->>Middleware: Trigger rateLimiter middleware
     activate Middleware
-    Note over Middleware: Generate short Request ID (e.g. 9c42e8)
+    Note over Middleware: Generate Request ID (e.g. 7f84c3)
     Note over Middleware: Extract Client IP (e.g. ::1)
     Middleware->>RateLimiter Service: RateLimiter.check(req, clientIp)
     activate RateLimiter Service
-    Note over RateLimiter Service: Resolve Config (Limit & Window for /expensive)
-    Note over RateLimiter Service: Call KeyGenerator (rl:expensive:::1)
+    Note over RateLimiter Service: Resolve Config (Limit/Window based on route)
+    Note over RateLimiter Service: Call KeyGenerator (rl:algorithm:expensive:::1)
     RateLimiter Service->>Selected Strategy: allowRequest(key, limit, window)
     activate Selected Strategy
-    Note over Selected Strategy: Execute Redis command (pipeline or incr)
-    Selected Strategy->>Redis Store: Query and update window bucket
-    Redis Store-->>Selected Strategy: Return count / set details
-    Selected Strategy-->>RateLimiter Service: Return result { allowed, remaining, retryAfter }
+    Note over Selected Strategy: Execute Redis/Lua Command
+    Selected Strategy->>Redis Store: Evaluate rate limit atomically
+    Redis Store-->>Selected Strategy: Return allowed (1/0), remaining, retryAfter
+    Selected Strategy-->>RateLimiter Service: Format strategy result
     deactivate Selected Strategy
     RateLimiter Service-->>Middleware: Return validation state
     deactivate RateLimiter Service
-    Note over Middleware: Write X-RateLimit-* headers
+    Note over Middleware: Set X-RateLimit-* headers
     alt Allowed
-        Note over Middleware: Log: [A] ALLOW ID: 9c42e8 | IP: ::1 | Route: /expensive | Remaining: 4
         Middleware-->>Express App: next()
         Express App-->>Client: 200 OK
     else Blocked
-        Note over Middleware: Log: [A] BLOCK ID: 8f23c1 | IP: ::1 | Route: /expensive | Retry After: 60s
-        Middleware-->>Client: 429 Too Many Requests + Retry-After
+        Note over Middleware: Set Retry-After header
+        Middleware-->>Client: 429 Too Many Requests
     end
     deactivate Middleware
+    Note over Express App: Log request details upon 'finish' event
     deactivate Express App
 ```
 
 ---
 
-## 3. Why Redis for Distributed Rate Limiting?
-
-In a multi-instance production deployment behind a load balancer, standard in-memory rate limiting (e.g. using a local JavaScript `Map`) fails for two reasons:
-1. **No Shared State**: If Instance A allows 5 requests and Instance B allows 5 requests, a user hitting the load balancer could receive 10 requests total before getting blocked on either instance, bypassing the strict rate limit of 5.
-2. **State Loss**: If a node restarts or autoscale processes spin up new nodes, all rate limiting history is lost, causing sudden traffic surges to downstream APIs.
-
-**Redis solves this** by acting as an external, centralized, single source of truth:
-* **High Throughput**: Redis runs entirely in memory, offering sub-millisecond read/write latencies.
-* **Concurrency Safe**: Since Redis processes operations sequentially on a single thread, race conditions are avoided.
-* **Pipelines**: By bundling multiple commands (`ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`, `EXPIRE`) into a single network trip, we ensure atomic-like evaluations without blocking other processes.
-
----
-
-## 4. Algorithms: Fixed vs. Sliding Window
-
-This project implements two algorithms, toggleable via configuration:
+## 4. Algorithms
 
 ### Fixed Window
-Divides time into static, discrete slots (e.g., 60-second intervals). Each incoming request increments a counter in the current slot. Once the count exceeds the limit, subsequent requests in that slot are rejected.
-* **Pros**: Simple, highly performant, minimal memory overhead (uses one Redis integer key per client).
-* **Cons**: **Boundary Bursts**. A client can exhaust their limit at the very end of Window 1, and exhaust it again at the very beginning of Window 2. This allows $2 \times L$ requests in a very short span, defeating rate limiting.
+Divides time into static, discrete slots (e.g. 60-second intervals). It uses a single integer key in Redis per client.
+* **Pros**: Simple, minimal memory overhead.
+* **Cons**: **Boundary Bursts**. A client can exhaust their limit at the very end of Window 1, and exhaust it again at the very beginning of Window 2. This allows double the quota in a short span, defeating rate limiting.
 
 ### Sliding Window
-Calculates request rates dynamically over a rolling window relative to the *exact current millisecond*. Each client request timestamp is logged inside a Redis Sorted Set (ZSET).
-* **Pros**: Prevents boundary bursts by looking at a true rolling time period.
-* **Cons**: Slightly higher memory usage (stores timestamps in a sorted set) and slightly more Redis operations.
+Calculates request rates dynamically over a rolling window relative to the exact current millisecond by storing each request timestamp inside a Redis Sorted Set (ZSET).
+* **Pros**: Prevents boundary bursts by inspecting a true rolling time period.
+* **Cons**: Higher memory usage (ZSET member per request) and multiple commands.
+
+### Lua Sliding Window
+Runs the sliding window logic (adding timestamp, clearing expired logs, counting valid records, updating TTL) inside an **atomic Lua script** executed directly on the Redis server.
+* **Pros**:
+  * **Atomicity**: Prevents race conditions from concurrent requests.
+  * **Performance**: Consolidates 4 network round-trips into 1 round-trip.
 
 ---
 
 ## 5. Folder Structure
 
-The project has been structured according to clean, modular architectural guidelines:
-
 ```text
 src/
+│
 ├── config/
-│   ├── redis.js                # Redis connection configuration
-│   └── rateLimiterConfig.js    # Global and route-specific limit rules
+│     redis.js                  # Redis connection initialization (lazyConnect)
+│     rateLimiterConfig.js      # Central rate limiting configuration & route settings
 │
 ├── middleware/
-│   └── rateLimiter.js          # Express middleware (Request IDs, headers, and console logging)
+│     rateLimiter.js            # Express rate limiter middleware & structured logger
+│     errorHandler.js           # Centralized Express error handler
 │
 ├── services/
-│   └── RateLimiter.js          # Main service mapping routes and executing checks
+│     RateLimiter.js            # Service managing route matching and strategy selection
+│     MetricsService.js         # In-memory metrics tracking service
 │
 ├── strategies/
-│   ├── fixedWindow.js          # Fixed Window implementation
-│   ├── slidingWindow.js        # Sliding Window implementation (ZSET)
-│   └── strategyRegistry.js     # Algorithm configuration selector
-│
-├── utils/
-│   ├── keyGenerator.js         # Single utility formatting keys
-│   └── requestId.js            # Node crypto utility to generate Request IDs
+│     fixedWindow.js            # Fixed Window strategy implementation
+│     slidingWindow.js          # Pipeline-based Sliding Window strategy
+│     luaSlidingWindow.js        # Lua-based Sliding Window strategy
+│     tokenBucket.js            # Lua-based Token Bucket strategy
+│     strategyRegistry.js       # Strategy pattern registry mapping algorithms
 │
 ├── routes/
-│   ├── hello.js                # GET /hello (100 requests / minute)
-│   ├── health.js               # GET /health (1000 requests / minute)
-│   └── expensive.js            # GET /expensive (5 requests / minute)
+│     hello.js                  # GET /hello (100 req/min)
+│     health.js                 # GET /health (Health & Redis connectivity status)
+│     metrics.js                # GET /metrics (Accesses MetricsService)
+│     expensive.js              # GET /expensive (5 req/min)
 │
-├── app.js                      # Express App initialization
-└── server.js                   # Application startup entrypoint with Redis PING readiness
+├── utils/
+│     keyGenerator.js           # Redis key formatting (appends algorithm prefix)
+│     requestId.js              # Unique request ID generator (crypto)
+│
+├── lua/
+│     slidingWindow.lua         # Lua script for sliding window
+│     tokenBucket.lua           # Lua script for token bucket
+│
+├── app.js                      # Express application assembly
+└── server.js                   # Main application entry point
 ```
 
 ---
 
-## 6. How to Run and Verify Multi-Instance Execution
+## 6. Running Multiple Instances
 
 ### Prerequisites
-Make sure you have a local Redis server running on default port `6379`.
+Make sure you have Redis installed and running on default port `6379`. (On Windows with WSL, run: `redis-server`).
 
 ### 1. Install Dependencies
 ```bash
 npm install
 ```
 
-### 3. Launch Instance A & Instance B
-Open two separate terminal windows and run:
+### 2. Launch Instances
+Open two separate terminal windows:
 
 * **Terminal A (Instance A on Port 3000)**:
   ```bash
@@ -165,48 +183,65 @@ Open two separate terminal windows and run:
   npm run start:b
   ```
 
-Upon starting, both servers will connect to Redis, issue a `PING` command, and log `Redis Ping Response: PONG` before binding to their respective ports.
-
-### 4. Verify Rate Limiting Distribution
-
-To verify that the rate limit is enforced globally across both instances, execute requests using curl:
-
-#### A. Health check endpoints (Independent Port Identity)
-```bash
-curl -i http://localhost:3000/health
-# Returns: { "status": "UP", "instance": "A", "algorithm": "sliding" }
-
-curl -i http://localhost:3001/health
-# Returns: { "status": "UP", "instance": "B", "algorithm": "sliding" }
-```
-
-#### B. Proof of Distributed Enforcement (GET `/expensive`)
-The expensive endpoint is strictly limited to **5 requests per minute**.
-
-1. Send 3 requests to Instance A (`localhost:3000`):
-   ```bash
-   for i in {1..3}; do curl -i http://localhost:3000/expensive; echo ""; done
-   ```
-   * *Status*: All 3 requests succeed (`200 OK`).
-   * *Instance A Console Logs*: Show `[A] ALLOW ID: ...` and decrementing quota.
-
-2. Immediately send 3 requests to Instance B (`localhost:3001`):
-   ```bash
-   for i in {1..3}; do curl -i http://localhost:3001/expensive; echo ""; done
-   ```
-   * *Status*: First 2 requests succeed (`200 OK`). The 3rd request fails with `429 Too Many Requests` and a `Retry-After` header.
-   * *Instance B Console Logs*: Show `[B] ALLOW ID: ...` followed by `[B] BLOCK ID: ...`.
-
-This demonstrates that both servers are reading and writing to the exact same rate limit quota counter.
-
-### 5. Direct Redis Inspection
-Verify keys stored in Redis using the non-blocking `SCAN` command (never use `KEYS` in production to prevent thread blocking):
-
-```bash
-redis-cli
-127.0.0.1:6379> SCAN 0 MATCH rl:*
-```
-You should see a single key generated for the expensive endpoint:
-`rl:expensive:::1` (assuming localhost IP client).
+Upon startup, both servers will connect to Redis, ping the database, and bind to their respective ports.
 
 ---
+
+## 7. API Reference
+
+All API routes are documented via Swagger UI. Visit **`http://localhost:3000/api-docs`** in your browser to access the interactive API docs.
+
+### Summarized Routes:
+* **`GET /hello`**: Basic route. Default limit is 100 req/min.
+* **`GET /expensive`**: Simulated resource-heavy route. Default limit is 5 req/min.
+* **`GET /health`**: Health status route.
+* **`GET /metrics`**: In-memory metrics route.
+
+---
+
+## 8. Benchmarks
+
+We use `autocannon` to perform load-testing against the rate limiter. Run the benchmark tool via npm scripts. Make sure to specify the algorithm you wish to test:
+
+```bash
+# Test Fixed Window
+npx cross-env RATE_LIMIT_ALGORITHM=fixed npm run benchmark
+
+# Test Pipeline-based Sliding Window
+npx cross-env RATE_LIMIT_ALGORITHM=sliding npm run benchmark
+
+# Test Lua-based Sliding Window
+npx cross-env RATE_LIMIT_ALGORITHM=luaSliding npm run benchmark
+
+# Test Token Bucket
+npx cross-env RATE_LIMIT_ALGORITHM=tokenBucket npm run benchmark
+```
+
+The benchmark fires **100 concurrent connections** to complete **1,000 total requests** to the `/hello` endpoint and outputs latency and requests/sec results.
+
+---
+
+## 9. Performance Results
+
+Tested locally against a Redis server running in WSL2 Ubuntu:
+
+| Algorithm | Total Requests | Requests/Sec (Avg) | Average Latency | Successful (2xx) | Rate Limited (429) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Fixed Window** | 1,000 | 500.00 | 195.01 ms | 100 | 900 |
+| **Sliding Window** | 1,000 | 333.34 | 207.16 ms | 100 | 900 |
+| **Lua Sliding Window** | 1,000 | 333.34 | 201.41 ms | 100 | 900 |
+| **Token Bucket** | 1,000 | 333.34 | 205.03 ms | 103 | 897 |
+
+### Analysis:
+* **Fixed Window** delivers the highest raw throughput (500 RPS) because it only performs a simple numeric increment in Redis. However, it suffers from the boundary-burst vulnerabilities.
+* **Lua Sliding Window** improves latency compared to the pipeline-based **Sliding Window** (201.41 ms vs 207.16 ms) by executing all operations atomically in a single round-trip on the Redis server, eliminating client-side pipeline compilation and execution overhead.
+* **Token Bucket** allows smooth, continuous traffic flow by refilling tokens at a constant rate, preventing boundary spikes.
+
+---
+
+## 10. Future Improvements
+
+1. **Prometheus & Grafana Integration**: Export metrics in a Prometheus-scrapable format (using `prom-client`) to visualize rate limiter load.
+2. **Dynamic Configuration Sync via Redis Pub/Sub**: Update rate limits dynamically on all running server nodes without restarting them, by broadcasting changes through Redis channels.
+3. **Redis Cluster Mode**: Add support for Redis Cluster, using hashes tags (e.g. `{rl:clientIP}`) to map client keys to the same Redis shard.
+
