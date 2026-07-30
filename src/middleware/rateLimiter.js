@@ -18,48 +18,72 @@ function getClientIdentifier(req) {
  * Applies rate limiting rules, sets headers, increments metrics, and logs request details.
  */
 async function rateLimiter(req, res, next) {
-  // Generate Request ID for observability
-  req.requestId = generateRequestId();
+  // Increment active requests count on entry
+  MetricsService.incrementActiveRequests();
+
+  // Read or generate Correlation ID
+  const correlationId = req.headers['x-correlation-id'] || generateRequestId();
+  req.correlationId = correlationId;
+  res.setHeader('X-Correlation-ID', correlationId);
   
   const clientIdentifier = getClientIdentifier(req);
   const instance = process.env.INSTANCE_NAME || 'Unknown';
   const start = process.hrtime();
 
+  // State variables for finish tracking
+  let allowed = false;
+  let remaining = 0;
+  let activeDecremented = false;
+
+  // Cleanup helper to decrement active requests exactly once
+  const cleanupActive = () => {
+    if (!activeDecremented) {
+      activeDecremented = true;
+      MetricsService.decrementActiveRequests();
+    }
+  };
+
   try {
     const result = await RateLimiter.check(req, clientIdentifier);
+    allowed = result.allowed;
+    remaining = result.remaining;
 
     // Set standard rate limiting headers
     res.setHeader('X-RateLimit-Limit', result.limit);
     res.setHeader('X-RateLimit-Remaining', result.remaining);
 
-    // Attach finish listener to log request details in structured multi-line format
+    // Attach listeners to track completion and decrement concurrency
     res.on('finish', () => {
+      cleanupActive();
+
       const diff = process.hrtime(start);
       const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);
-      const timestamp = new Date().toISOString().replace(/\.\d{3}/, ''); // format as 2026-07-28T19:22:14Z
 
-      if (result.allowed) {
+      MetricsService.recordLatency(durationMs);
+
+      if (allowed) {
         MetricsService.incrementAllowed();
       } else {
         MetricsService.incrementBlocked();
       }
 
-      const remaining = result.allowed ? result.remaining : 0;
-
-      // Print structured multi-line log exactly as requested
-      console.log(
-        `${timestamp}\n` +
-        `[${instance}]\n` +
-        `${req.requestId}\n` +
-        `${req.method} ${req.originalUrl}\n` +
-        `${res.statusCode}\n` +
-        `Remaining: ${remaining}\n` +
-        `Latency: ${durationMs}ms\n`
-      );
+      // Log exactly one structured JSON line per request
+      console.log(JSON.stringify({
+        timestamp: new Date().toISOString(),
+        requestId: correlationId,
+        instance,
+        method: req.method,
+        path: req.originalUrl,
+        status: res.statusCode,
+        remaining: allowed ? remaining : 0,
+        latencyMs: durationMs,
+      }));
     });
 
+    res.on('close', cleanupActive);
+
     // If count exceeds limit, block and return 429
-    if (!result.allowed) {
+    if (!allowed) {
       res.setHeader('Retry-After', result.retryAfter);
       return res.status(429).json({
         error: 'Too Many Requests',
@@ -70,28 +94,33 @@ async function rateLimiter(req, res, next) {
 
     next();
   } catch (error) {
-    // Fail-open strategy: log Redis errors and allow the request to proceed
-    res.on('finish', () => {
-      const diff = process.hrtime(start);
-      const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);
-      const timestamp = new Date().toISOString().replace(/\.\d{3}/, '');
+    // Fail-Closed: Return 503 Service Unavailable when rate limiter fails (e.g. Redis connection is down)
+    cleanupActive();
+    MetricsService.incrementBlocked();
 
-      MetricsService.incrementAllowed(); // treat fail-open as allowed for metrics
+    const diff = process.hrtime(start);
+    const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);
+    MetricsService.recordLatency(durationMs);
 
-      console.error(
-        `${timestamp}\n` +
-        `[${instance}]\n` +
-        `${req.requestId}\n` +
-        `${req.method} ${req.originalUrl}\n` +
-        `${res.statusCode}\n` +
-        `Remaining: Error (Fail-Open)\n` +
-        `Latency: ${durationMs}ms\n` +
-        `Error: ${error.message}\n`
-      );
+    // Log the failed request in the same JSON format with error detail
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      requestId: correlationId,
+      instance,
+      method: req.method,
+      path: req.originalUrl,
+      status: 503,
+      remaining: 0,
+      latencyMs: durationMs,
+      error: error.message,
+    }));
+
+    return res.status(503).json({
+      error: 'Service Unavailable',
+      message: 'Rate limiting service is temporarily unavailable',
     });
-
-    next();
   }
 }
 
 module.exports = rateLimiter;
+

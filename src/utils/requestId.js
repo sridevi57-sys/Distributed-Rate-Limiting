@@ -1,14 +1,15 @@
 const crypto = require('crypto');
 
 /**
- * Generates a short, unique 6-character hex string to represent a request.
+ * Generates a high-entropy UUID to serve as a correlation ID.
  * 
- * @returns {string} 6-character hexadecimal string
+ * @returns {string} UUID string
  */
 function generateRequestId() {
-  return crypto.randomBytes(3).toString('hex');
+  return crypto.randomUUID();
 }
 
 module.exports = {
   generateRequestId,
 };
+
