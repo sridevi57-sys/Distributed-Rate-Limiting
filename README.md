@@ -239,9 +239,44 @@ Tested locally against a Redis server running in WSL2 Ubuntu:
 
 ---
 
-## 10. Future Improvements
+## 10. Production Scalability & Reliability
+
+This project is built to mirror a production environment by focusing on architectural scaling, system resilience, and runtime visibility.
+
+### 10.1 Caching & Dynamic Configurations
+* **Cache-Aside Caching Strategy**: Rather than querying Redis on every single request (which introduces high latency and network pressure on Redis), limits are cached locally in-memory with a **30-second TTL**.
+* **Redis Pub/Sub Configuration Updates**: When a rate limit configuration is updated via the administrative API (`PUT /config/:route`), the server updates the Redis configuration key and publishes a broadcast message to the `rl:config:updates` Pub/Sub channel. All active Express instances instantly receive the message, invalidating and updating their local configuration cache without requiring service restarts.
+* **Administrative Configuration API**: Exposes `PUT /config/:route` to dynamically change the limit and window. The payload is validated at runtime using `zod` to prevent malformed values from corrupting the config store.
+
+### 10.2 Reliability & Failure Handling
+* **Fail-Closed (HTTP 503)**: Rate limiting is a security and capacity boundary. If Redis becomes unavailable (e.g. network failure, crash), the middleware fails closed, blocking requests with `503 Service Unavailable`. This protects downstream backend databases and microservices from a sudden, unthrottled traffic spike.
+* **Resilient Startup (Degraded Mode)**: If Redis is offline when the server boots up, the bootstrap sequence logs a warning and proceeds to start the Express server in a degraded state instead of crashing. This ensures other vital endpoints (such as static content or diagnostics) remain reachable.
+* **Exponential Backoff Reconnection**: Configured with a custom `retryStrategy` on the `ioredis` client that utilizes exponential backoff capped at 3 seconds, retrying connections automatically in the background until Redis is restored.
+
+### 10.3 Graceful Shutdown
+The application handles termination signals (`SIGINT`, `SIGTERM`) systematically:
+1. **Stops accepting new connections**: Calls Node's `server.close()` to stop accepting new requests, allowing existing inflight requests to finish processing.
+2. **Closes external resources**: Orderly quits the primary and subscriber Redis client connections.
+3. **Safety Timeout**: Registers a 10-second timeout to force process termination if active operations hang during cleanup.
+
+### 10.4 Observability & Structured Logging
+* **Correlation IDs**: Inspects incoming request headers for `X-Correlation-ID`. If missing, generates a high-entropy UUID. The Correlation ID is set on the response header and propagates through all internal processes.
+* **Structured JSON Logging**: Logs exactly one structured JSON line per request containing:
+  - `timestamp` (ISO-8601)
+  - `requestId` (Correlation ID)
+  - `instance` (A or B node identifier)
+  - `method` and `path`
+  - `status` (HTTP status code)
+  - `remaining` (Remaining request quota)
+  - `latencyMs` (Precise response latency measured via `process.hrtime`)
+* **Concurrency Telemetry**: Tracks active requests in-flight, peak concurrent requests (`maxConcurrent`), average latency, and Redis reconnection counts.
+
+---
+
+## 11. Future Improvements
 
 1. **Prometheus & Grafana Integration**: Export metrics in a Prometheus-scrapable format (using `prom-client`) to visualize rate limiter load.
-2. **Dynamic Configuration Sync via Redis Pub/Sub**: Update rate limits dynamically on all running server nodes without restarting them, by broadcasting changes through Redis channels.
-3. **Redis Cluster Mode**: Add support for Redis Cluster, using hashes tags (e.g. `{rl:clientIP}`) to map client keys to the same Redis shard.
+2. **Redis Cluster Mode**: Add support for Redis Cluster, using hashes tags (e.g. `{rl:clientIP}`) to map client keys to the same Redis shard.
+3. **Consistent Hashing**: Use consistent hashing algorithms to distribute rate-limit checks across a cluster of Redis nodes.
+
 

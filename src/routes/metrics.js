@@ -16,21 +16,30 @@ const MetricsService = require('../services/MetricsService');
  *             schema:
  *               type: object
  *               properties:
- *                 algorithm:
- *                   type: string
- *                   example: luaSliding
- *                 allowedRequests:
+ *                 requests:
  *                   type: integer
- *                   example: 125
- *                 blockedRequests:
+ *                   example: 5200
+ *                 blocked:
  *                   type: integer
- *                   example: 14
- *                 redisConnected:
- *                   type: boolean
- *                   example: true
- *                 uptime:
+ *                   example: 96
+ *                 allowed:
  *                   type: integer
- *                   example: 320
+ *                   example: 5104
+ *                 activeRequests:
+ *                   type: integer
+ *                   example: 2
+ *                 maxConcurrent:
+ *                   type: integer
+ *                   example: 18
+ *                 averageLatencyMs:
+ *                   type: number
+ *                   example: 4.1
+ *                 redisReconnects:
+ *                   type: integer
+ *                   example: 1
+ *                 uptimeSeconds:
+ *                   type: integer
+ *                   example: 4820
  */
 router.get('/metrics', (req, res) => {
   res.json(MetricsService.getMetrics());

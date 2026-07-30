@@ -3,6 +3,10 @@ const redis = require('../config/redis');
 
 let allowedRequests = 0;
 let blockedRequests = 0;
+let activeRequests = 0;
+let maxConcurrent = 0;
+let totalLatencyMs = 0;
+let completedRequests = 0;
 
 /**
  * Increments the allowed requests counter.
@@ -19,22 +23,55 @@ function incrementBlocked() {
 }
 
 /**
+ * Tracks request concurrency.
+ */
+function incrementActiveRequests() {
+  activeRequests++;
+  if (activeRequests > maxConcurrent) {
+    maxConcurrent = activeRequests;
+  }
+}
+
+function decrementActiveRequests() {
+  if (activeRequests > 0) {
+    activeRequests--;
+  }
+}
+
+/**
+ * Records request latency for average calculations.
+ */
+function recordLatency(latencyMs) {
+  totalLatencyMs += latencyMs;
+  completedRequests++;
+}
+
+/**
  * Compiles and returns internal service metrics.
- * 
- * @returns {{algorithm: string, allowedRequests: number, blockedRequests: number, redisConnected: boolean, uptime: number}}
  */
 function getMetrics() {
+  const avgLatency = completedRequests > 0 
+    ? parseFloat((totalLatencyMs / completedRequests).toFixed(2)) 
+    : 0;
+
   return {
-    algorithm: config.ALGORITHM,
-    allowedRequests,
-    blockedRequests,
-    redisConnected: redis.status === 'ready',
-    uptime: Math.floor(process.uptime()),
+    requests: allowedRequests + blockedRequests,
+    blocked: blockedRequests,
+    allowed: allowedRequests,
+    activeRequests,
+    maxConcurrent,
+    averageLatencyMs: avgLatency,
+    redisReconnects: redis.getReconnectCount ? redis.getReconnectCount() : 0,
+    uptimeSeconds: Math.floor(process.uptime()),
   };
 }
 
 module.exports = {
   incrementAllowed,
   incrementBlocked,
+  incrementActiveRequests,
+  decrementActiveRequests,
+  recordLatency,
   getMetrics,
 };
+
