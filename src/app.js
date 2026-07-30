@@ -6,6 +6,7 @@ const helloRouter = require('./routes/hello');
 const healthRouter = require('./routes/health');
 const expensiveRouter = require('./routes/expensive');
 const metricsRouter = require('./routes/metrics');
+const configRouter = require('./routes/config');
 const rateLimiter = require('./middleware/rateLimiter');
 const errorHandler = require('./middleware/errorHandler');
 
@@ -91,7 +92,10 @@ const swaggerOptions = {
 const swaggerDocs = swaggerJsdoc(swaggerOptions);
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocs));
 
-// Apply rate limiter globally to all incoming requests
+// Mount config router (bypasses global rate limiter for admin updates)
+app.use('/', configRouter);
+
+// Apply rate limiter globally to all other incoming requests
 app.use(rateLimiter);
 
 // Routes

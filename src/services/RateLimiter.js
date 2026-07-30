@@ -1,6 +1,7 @@
 const config = require('../config/rateLimiterConfig');
 const registry = require('../strategies/strategyRegistry');
 const keyGenerator = require('../utils/keyGenerator');
+const ConfigService = require('./ConfigService');
 
 /**
  * Default helper to extract client IP from the request.
@@ -24,8 +25,6 @@ async function check(req, clientIdentifier) {
   const path = req.path;
 
   let routeName = 'global';
-  let limit = config.DEFAULT_LIMIT;
-  let window = config.DEFAULT_WINDOW;
 
   // Match the path against configured routes
   // E.g., if path is '/hello', it matches the 'hello' key in config.ROUTES
@@ -35,9 +34,10 @@ async function check(req, clientIdentifier) {
 
   if (matchedRoute) {
     routeName = matchedRoute;
-    limit = config.ROUTES[matchedRoute].limit;
-    window = config.ROUTES[matchedRoute].window;
   }
+
+  // Retrieve limit and window dynamically from ConfigService (caching + Redis)
+  const { limit, window } = await ConfigService.getRouteConfig(routeName);
 
   // Generate Redis key using central utility
   const key = keyGenerator.generateKey(routeName, identifier);
@@ -62,3 +62,4 @@ module.exports = {
   check,
   getClientIdentifier,
 };
+
