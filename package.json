@@ -8,7 +8,8 @@
     "start:a": "cross-env PORT=3000 INSTANCE_NAME=A node src/server.js",
     "start:b": "cross-env PORT=3001 INSTANCE_NAME=B node src/server.js",
     "benchmark": "node scripts/benchmark.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "jest --runInBand --detectOpenHandles",
+    "lint": "eslint \"src/**/*.js\" \"tests/**/*.js\""
   },
   "keywords": [],
   "author": "",
@@ -25,6 +26,13 @@
   },
   "devDependencies": {
     "cross-env": "^10.1.0",
-    "nodemon": "^3.1.14"
+    "eslint": "^8.57.1",
+    "eslint-plugin-jest": "^29.16.0",
+    "jest": "^30.4.2",
+    "nodemon": "^3.1.14",
+    "supertest": "^7.2.2"
+  },
+  "jest": {
+    "testEnvironment": "node"
   }
 }
