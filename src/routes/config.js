@@ -49,8 +49,33 @@ const routeSchema = z.enum(['hello', 'expensive', 'health'], {
  *     responses:
  *       200:
  *         description: Rate limit updated successfully
+ *         headers:
+ *           X-Correlation-ID:
+ *             $ref: '#/components/headers/X-Correlation-ID'
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                   example: Configuration updated successfully
+ *                 route:
+ *                   type: string
+ *                   example: hello
+ *                 config:
+ *                   type: object
+ *                   properties:
+ *                     limit:
+ *                       type: integer
+ *                       example: 20
+ *                     window:
+ *                       type: integer
+ *                       example: 30
  *       400:
- *         description: Validation error
+ *         $ref: '#/components/responses/ValidationError'
+ *       503:
+ *         $ref: '#/components/responses/ServiceUnavailable'
  */
 router.put('/config/:route', async (req, res, next) => {
   try {

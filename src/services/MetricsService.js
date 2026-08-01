@@ -1,4 +1,3 @@
-const config = require('../config/rateLimiterConfig');
 const redis = require('../config/redis');
 
 let allowedRequests = 0;

@@ -34,6 +34,7 @@ async function run() {
       console.log(`  Total Requests Sent:   ${result.requests.sent}`);
       console.log(`  Requests/Sec (Avg):    ${result.requests.average}`);
       console.log(`  Average Latency:       ${result.latency.average} ms`);
+      console.log(`  p97.5 Latency:         ${result.latency.p97_5} ms`);
       console.log(`  Max Latency:           ${result.latency.max} ms`);
       console.log(`  Successful (2xx):      ${result.requests.sent - result.non2xx}`);
       console.log(`  Rate Limited (4xx/5xx):${result.non2xx}`);

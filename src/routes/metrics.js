@@ -11,6 +11,13 @@ const MetricsService = require('../services/MetricsService');
  *     responses:
  *       200:
  *         description: OK
+ *         headers:
+ *           X-Correlation-ID:
+ *             $ref: '#/components/headers/X-Correlation-ID'
+ *           X-RateLimit-Limit:
+ *             $ref: '#/components/headers/X-RateLimit-Limit'
+ *           X-RateLimit-Remaining:
+ *             $ref: '#/components/headers/X-RateLimit-Remaining'
  *         content:
  *           application/json:
  *             schema:
@@ -40,6 +47,10 @@ const MetricsService = require('../services/MetricsService');
  *                 uptimeSeconds:
  *                   type: integer
  *                   example: 4820
+ *       429:
+ *         $ref: '#/components/responses/RateLimited'
+ *       503:
+ *         $ref: '#/components/responses/ServiceUnavailable'
  */
 router.get('/metrics', (req, res) => {
   res.json(MetricsService.getMetrics());

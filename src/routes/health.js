@@ -12,6 +12,13 @@ const redis = require('../config/redis');
  *     responses:
  *       200:
  *         description: OK
+ *         headers:
+ *           X-Correlation-ID:
+ *             $ref: '#/components/headers/X-Correlation-ID'
+ *           X-RateLimit-Limit:
+ *             $ref: '#/components/headers/X-RateLimit-Limit'
+ *           X-RateLimit-Remaining:
+ *             $ref: '#/components/headers/X-RateLimit-Remaining'
  *         content:
  *           application/json:
  *             schema:
@@ -32,6 +39,10 @@ const redis = require('../config/redis');
  *                 uptimeSeconds:
  *                   type: integer
  *                   example: 842
+ *       429:
+ *         $ref: '#/components/responses/RateLimited'
+ *       503:
+ *         $ref: '#/components/responses/ServiceUnavailable'
  */
 router.get('/health', (req, res) => {
   res.json({

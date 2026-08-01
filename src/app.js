@@ -38,27 +38,47 @@ const swaggerOptions = {
       },
     ],
     components: {
+      headers: {
+        'X-Correlation-ID': {
+          schema: {
+            type: 'string',
+          },
+          description: 'Unique request correlation ID used for distributed tracing across services.',
+        },
+        'X-RateLimit-Limit': {
+          schema: {
+            type: 'integer',
+          },
+          description: 'The maximum number of requests allowed in the active window.',
+        },
+        'X-RateLimit-Remaining': {
+          schema: {
+            type: 'integer',
+          },
+          description: 'The number of remaining requests in the active window (always 0 when limited).',
+        },
+        'Retry-After': {
+          schema: {
+            type: 'integer',
+          },
+          description: 'The number of seconds the client must wait before making another request.',
+        },
+      },
       responses: {
         RateLimited: {
           description: 'Too Many Requests - Rate limit exceeded.',
           headers: {
+            'X-Correlation-ID': {
+              $ref: '#/components/headers/X-Correlation-ID',
+            },
             'Retry-After': {
-              schema: {
-                type: 'string',
-              },
-              description: 'The number of seconds to wait before retrying.',
+              $ref: '#/components/headers/Retry-After',
             },
             'X-RateLimit-Limit': {
-              schema: {
-                type: 'integer',
-              },
-              description: 'The maximum number of requests allowed in the active window.',
+              $ref: '#/components/headers/X-RateLimit-Limit',
             },
             'X-RateLimit-Remaining': {
-              schema: {
-                type: 'integer',
-              },
-              description: 'The number of remaining requests in the active window (always 0 when limited).',
+              $ref: '#/components/headers/X-RateLimit-Remaining',
             },
           },
           content: {
@@ -77,6 +97,49 @@ const swaggerOptions = {
                   retryAfter: {
                     type: 'string',
                     example: '60 seconds',
+                  },
+                },
+              },
+            },
+          },
+        },
+        ValidationError: {
+          description: 'Bad Request - Validation error in parameters or body.',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  error: {
+                    type: 'string',
+                    example: 'Validation Error',
+                  },
+                  details: {
+                    type: 'array',
+                    items: {
+                      type: 'string',
+                    },
+                    example: ['limit: limit must be greater than 0', 'window: window must be an integer'],
+                  },
+                },
+              },
+            },
+          },
+        },
+        ServiceUnavailable: {
+          description: 'Service Unavailable - Centralized state store (Redis) is down. Fail-Closed mode engaged.',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  error: {
+                    type: 'string',
+                    example: 'Service Unavailable',
+                  },
+                  message: {
+                    type: 'string',
+                    example: 'Rate limiting service is temporarily unavailable',
                   },
                 },
               },
