@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+  app-a:
+    build: .
+    environment:
+      - PORT=3000
+      - INSTANCE_NAME=A
+      - REDIS_URL=redis://redis:6379
+      - RATE_LIMIT_ALGORITHM=luaSliding
+    ports:
+      - "3000:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  app-b:
+    build: .
+    environment:
+      - PORT=3001
+      - INSTANCE_NAME=B
+      - REDIS_URL=redis://redis:6379
+      - RATE_LIMIT_ALGORITHM=luaSliding
+    ports:
+      - "3001:3001"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis_data:
