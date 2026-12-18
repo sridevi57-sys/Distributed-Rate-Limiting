@@ -79,7 +79,12 @@ async function runClient(job, client, mode, trial, policy, started, recoverySeco
   const identity = crypto.randomBytes(16).toString('hex');
   const token = jwt.sign({ identity, endpoint: client.endpoint, routeConfig: job.routeConfigs[client.endpoint.slice(1)], policy: { ...policy, adaptiveEnabled: mode === 'static' ? false : mode === 'adaptive' ? true : policy.adaptiveEnabled } },
     process.env.JWT_SECRET, { audience: 'behaviorguard-lab', expiresIn: client.duration + recoverySeconds + 120 });
-  const base = process.env.TRAFFIC_TARGET || 'http://localhost:' + (process.env.PORT || 3000);
+  const target = new URL(process.env.TRAFFIC_TARGET || 'http://localhost:' + (process.env.PORT || 3000));
+  if (target.protocol !== 'http:' || !['gateway','localhost','127.0.0.1','[::1]'].includes(target.hostname) ||
+      target.pathname !== '/' || target.search || target.hash || target.username || target.password) {
+    throw new Error('Traffic target must be the internal gateway or a loopback HTTP origin');
+  }
+  const base = target.origin;
   const pending = new Set();
   const rows = [];
   let halted = false;
@@ -92,6 +97,10 @@ async function runClient(job, client, mode, trial, policy, started, recoverySeco
     if (i % client.rps === 0) halted = Boolean(await redis.exists(prefix + job.id + ':stop')) || await redis.get(lock) !== job.id;
     if (halted) break;
     if (pending.size >= client.concurrency) await Promise.race(pending);
+    if (!probe && Date.now() >= started + client.duration*1000) {
+      i = total - 1; // recovery probes may still run; do not dispatch stale workload slots
+      continue;
+    }
     const send = async () => {
       const at = Date.now();
       const row = { client: client.identity, label: client.label, mode, trial, sequence: i, elapsedMs: at-started, probe, recoveryElapsedMs: probe ? at-started-client.duration*1000 : null };
@@ -144,7 +153,9 @@ async function run(job, options) {
         const elapsed = Math.max(...rows.filter(r => !r.probe).map(r => (r.elapsedMs + r.latencyMs)/1000), 0.001);
         const after = await overhead();
         const counters = before && after ? Object.fromEntries(Object.keys(before).map(key => [key, after[key]-before[key]])) : {};
-        job.results.push({ trial, mode, ...summarize(rows,elapsed, policy.highThreshold), ...counters });
+        const scheduledRequests = options.clients.reduce((sum,c) => sum+c.duration*c.rps,0);
+        const dispatchedRequests = rows.filter(r => !r.probe).length;
+        job.results.push({ trial, mode, ...summarize(rows,elapsed, policy.highThreshold), scheduledRequests, undispatchedRequests: scheduledRequests-dispatchedRequests, ...counters });
         await save(job);
       }
       if (await redis.exists(prefix + job.id + ':stop') || await redis.get(lock) !== job.id) break;
