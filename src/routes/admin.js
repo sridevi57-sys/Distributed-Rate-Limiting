@@ -24,7 +24,27 @@ router.post('/auth/login', wrap(async (req, res) => {
   res.json({ token, admin: { email: row.rows[0].email } });
 }));
 router.use(requireAdmin);
-router.get('/me', (req, res) => res.json({ email: req.admin.email }));
+const TrafficService = require('../services/TrafficService');
+router.post('/traffic', wrap(async (req, res) => {
+  const parsed = TrafficService.schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid workload (max 4 clients, 30 total RPS)' });
+  const job = await TrafficService.start(parsed.data);
+  if (!job) return res.status(409).json({ error: 'A workload is already running' });
+  res.status(202).json(job);
+}));
+router.get('/traffic/:id', wrap(async (req, res) => {
+  if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
+  const job = await TrafficService.get(req.params.id);
+  if (!job) return res.sendStatus(404);
+  res.json(job);
+}));
+router.post('/traffic/:id/stop', wrap(async (req, res) => {
+  if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
+  if (!await TrafficService.get(req.params.id)) return res.sendStatus(404);
+  await TrafficService.stop(req.params.id);
+  res.sendStatus(204);
+}));
+router.get('/me' , (req, res) => res.json({ email: req.admin.email }));
 
 router.get('/overview', wrap(async (req, res) => {
   const [summary, active, highRisk, traffic, distribution] = await Promise.all([

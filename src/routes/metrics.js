@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const MetricsService = require('../services/MetricsService');
+const BehaviorService = require('../services/BehaviorService');
 
 /**
  * @openapi
@@ -53,7 +54,7 @@ const MetricsService = require('../services/MetricsService');
  *         $ref: '#/components/responses/ServiceUnavailable'
  */
 router.get('/metrics', (req, res) => {
-  res.json(MetricsService.getMetrics());
+  res.json({ ...MetricsService.getMetrics(), history: BehaviorService.persistenceMetrics() });
 });
 
 module.exports = router;

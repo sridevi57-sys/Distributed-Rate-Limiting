@@ -4,6 +4,7 @@ const keyGenerator = require('../utils/keyGenerator');
 const ConfigService = require('./ConfigService');
 const PolicyService = require('./PolicyService');
 const BehaviorService = require('./BehaviorService');
+const TrafficService = require('./TrafficService');
 
 /**
  * Default helper to extract client IP from the request.
@@ -23,7 +24,8 @@ function getClientIdentifier(req) {
  * @returns {Promise<{allowed: boolean, remaining: number, retryAfter: number, limit: number, route: string, routeName: string}>}
  */
 async function check(req, clientIdentifier) {
-  const identifier = clientIdentifier || BehaviorService.identify(req);
+  const lab = TrafficService.readToken(req);
+  const identifier = lab?.identity || clientIdentifier || BehaviorService.identify(req);
   const path = req.path;
 
   let routeName = 'global';
@@ -39,37 +41,16 @@ async function check(req, clientIdentifier) {
   }
 
   // Retrieve limit and window dynamically from ConfigService (caching + Redis)
-  const routeConfig = await ConfigService.getRouteConfig(routeName);
-  const policy = await PolicyService.get();
-  const behavior = await BehaviorService.observe(identifier, path, policy);
+  const routeConfig = lab?.routeConfig || await ConfigService.getRouteConfig(routeName);
+  const policy = lab?.policy || await PolicyService.get();
   const baseLimit = routeName === 'global' ? policy.defaultLimit : routeConfig.limit;
   const window = routeName === 'global' ? policy.defaultWindow : routeConfig.window;
-  const multipliers = { Low: 1, Medium: policy.mediumMultiplier, High: policy.highMultiplier, Critical: policy.criticalMultiplier };
-  const limit = policy.adaptiveEnabled ? Math.max(1, Math.floor(baseLimit * multipliers[behavior.level])) : baseLimit;
-
-  if (behavior.restrictionSeconds > 0) {
-    return { allowed: false, remaining: 0, retryAfter: behavior.restrictionSeconds, limit, route: path, routeName, clientId: identifier, behavior };
-  }
-
-  // Generate Redis key using central utility
   const key = keyGenerator.generateKey(routeName, identifier);
+  if (!registry[config.ALGORITHM]) throw new Error('Unknown rate limit strategy');
+  const started = process.hrtime.bigint();
+  const result = await BehaviorService.decide(identifier, routeName, policy, key, config.ALGORITHM, baseLimit, window);
+  return { ...result, redisDecisionMs: Number(process.hrtime.bigint() - started) / 1e6, route: path, routeName, clientId: identifier };
 
-  // Retrieve algorithm strategy
-  const strategy = registry[config.ALGORITHM];
-  if (!strategy) {
-    throw new Error(`Strategy '${config.ALGORITHM}' not registered in strategy registry.`);
-  }
-
-  // Execute algorithm validation
-  const result = await strategy.allowRequest(key, limit, window);
-
-  return {
-    ...result,
-    route: path,
-    routeName,
-    clientId: identifier,
-    behavior,
-  };
 }
 
 module.exports = {

@@ -14,7 +14,7 @@ const errorHandler = require('./middleware/errorHandler');
 const app = express();
 
 // Trust proxy header configuration for accurate client IPs behind load balancers
-app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 0));
+app.set('trust proxy', process.env.TRUST_PROXY_ADDRESS || Number(process.env.TRUST_PROXY_HOPS || 0));
 
 // Body parser middleware
 app.use(express.json());
@@ -169,11 +169,16 @@ app.use('/', configRouter);
 app.use('/api/admin', adminRouter);
 
 // Apply rate limiter globally to all other incoming requests
+app.use(healthRouter);
+app.get('/ready', (_req, res) => {
+  const redis = require('./config/redis');
+  res.sendStatus(redis.status === 'ready' ? 200 : 503);
+});
 app.use(rateLimiter);
 
 // Routes
 app.use('/', helloRouter);
-app.use('/', healthRouter);
+
 app.use('/', expensiveRouter);
 app.use('/', metricsRouter);
 

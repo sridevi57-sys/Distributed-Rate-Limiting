@@ -1,8 +1,6 @@
 const redis = require('../config/redis');
 const config = require('../config/rateLimiterConfig');
 
-const cache = new Map();
-const CACHE_TTL_MS = 30000; // 30 seconds TTL
 const PUB_SUB_CHANNEL = 'rl:config:updates';
 
 /**
@@ -30,13 +28,7 @@ async function init() {
       try {
         const { routeName, limit, window } = JSON.parse(message);
         console.log(`[ConfigService] Config updated via Pub/Sub for route '${routeName}': limit=${limit}, window=${window}`);
-        
-        // Update local cache immediately
-        cache.set(routeName, {
-          limit,
-          window,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
+
       } catch (err) {
         console.error('[ConfigService] Failed to parse Pub/Sub config update message:', err.message);
       }
@@ -68,23 +60,13 @@ async function close() {
 
 /**
  * Retrieves the configuration for a given route name.
- * Respects local cache TTL, queries Redis on miss, and falls back to hardcoded defaults.
+ * Reads the shared Redis configuration and falls back to hardcoded defaults.
  * 
  * @param {string} routeName Route name (e.g. 'hello', 'expensive', 'health')
  * @returns {Promise<{limit: number, window: number}>}
  */
 async function getRouteConfig(routeName) {
-  const now = Date.now();
-  
-  // 1. Check local cache
-  if (cache.has(routeName)) {
-    const cached = cache.get(routeName);
-    if (now < cached.expiresAt) {
-      return { limit: cached.limit, window: cached.window };
-    }
-  }
-
-  // 2. Cache miss: Query Redis
+  // Query Redis for the current shared policy.
   const key = `rl:config:${routeName}`;
   let configData = null;
 
@@ -99,7 +81,7 @@ async function getRouteConfig(routeName) {
     throw err;
   }
 
-  // 3. Fallback to default if not in Redis
+  // Fallback to default if not in Redis
   if (!configData) {
     const routeDefaults = (config.ROUTES && config.ROUTES[routeName]) || {
       limit: config.DEFAULT_LIMIT,
@@ -114,13 +96,6 @@ async function getRouteConfig(routeName) {
       console.error(`[ConfigService] Error setting default config in Redis for route '${routeName}':`, err.message);
     }
   }
-
-  // 4. Update Cache
-  cache.set(routeName, {
-    limit: configData.limit,
-    window: configData.window,
-    expiresAt: now + CACHE_TTL_MS,
-  });
 
   return configData;
 }
@@ -142,12 +117,7 @@ async function updateRouteConfig(routeName, limit, window) {
   // Publish Pub/Sub update
   await redis.publish(PUB_SUB_CHANNEL, JSON.stringify({ routeName, limit, window }));
 
-  // Update local cache of the current instance immediately
-  cache.set(routeName, {
-    limit,
-    window,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+
 }
 
 module.exports = {

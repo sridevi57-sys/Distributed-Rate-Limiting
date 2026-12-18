@@ -30,6 +30,7 @@ async function rateLimiter(req, res, next) {
   
   const clientIdentifier = getClientIdentifier(req);
   const instance = process.env.INSTANCE_NAME || 'Unknown';
+  res.setHeader('X-Serving-Instance', instance);
   const start = process.hrtime();
 
   // State variables for finish tracking
@@ -56,6 +57,14 @@ async function rateLimiter(req, res, next) {
     res.setHeader('X-RateLimit-Limit', result.limit);
     res.setHeader('X-RateLimit-Remaining', result.remaining);
     res.setHeader('X-Risk-Level', result.behavior.level);
+    res.setHeader('X-Risk-Score', result.behavior.score);
+    res.setHeader('X-Base-Quota', result.baseLimit);
+    res.setHeader('X-Redis-Decision-Ms', result.redisDecisionMs);
+    res.setHeader('X-Decision-Reason', result.reason);
+    res.setHeader('X-Previous-Risk', result.behavior.previousScore);
+    res.setHeader('X-Recovery', result.behavior.recovery);
+    res.setHeader('X-Behavior-Signals', JSON.stringify(result.behavior.signals));
+
 
     // Attach listeners to track completion and decrement concurrency
     res.on('finish', () => {
@@ -103,7 +112,7 @@ async function rateLimiter(req, res, next) {
   } catch (error) {
     // Fail-Closed: Return 503 Service Unavailable when rate limiter fails (e.g. Redis connection is down)
     cleanupActive();
-    MetricsService.incrementBlocked();
+    MetricsService.incrementUnavailable();
 
     const diff = process.hrtime(start);
     const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);

@@ -34,6 +34,11 @@ describe('administrator API', () => {
     await request(app).post('/api/admin/auth/login').send({ email: 'admin@example.com', password: 'wrong' }).expect(401);
   });
 
+  test('rejects laboratory-scoped tokens at admin routes', async () => {
+    const lab = jwt.sign({ role: 'admin' }, process.env.JWT_SECRET, { audience: 'behaviorguard-lab' });
+    await request(app).get('/api/admin/me').set('Authorization', `Bearer ${lab}`).expect(401);
+  });
+
   test('prevents invalid restriction changes', async () => {
     await request(app).post('/api/admin/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/restriction')
       .set('Authorization', `Bearer ${token}`).send({ seconds: 9999999, reason: 'test' }).expect(400);

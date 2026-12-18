@@ -14,6 +14,8 @@ const retryStrategy = (times) => {
 const redis = new Redis(redisUrl, {
   lazyConnect: true,
   retryStrategy,
+  maxRetriesPerRequest: 1,
+  commandTimeout: 2000,
 });
 
 // Instantiate subscriber Redis client with lazyConnect

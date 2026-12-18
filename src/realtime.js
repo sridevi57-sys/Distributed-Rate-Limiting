@@ -5,7 +5,7 @@ async function attachRealtime(io) {
   io.use((socket, next) => {
     try {
       socket.admin = jwt.verify(socket.handshake.auth.token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-      if (!Number.isFinite(socket.admin.exp)) throw new Error('Token expiry required');
+      if (socket.admin.role !== 'admin' || socket.admin.aud || !Number.isFinite(socket.admin.exp)) throw new Error('Token expiry required');
       next();
     } catch (_) { next(new Error('Unauthorized')); }
   });

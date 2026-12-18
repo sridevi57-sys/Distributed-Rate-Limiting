@@ -183,6 +183,75 @@ describe('Distributed Rate Limiter Integration Tests', () => {
   });
 
   describe('BehaviorGuard integration', () => {
+    it('keeps within-quota legitimate traffic at low risk and shares atomic quota', async () => {
+      config.ALGORITHM = 'luaSliding';
+      await ConfigService.updateRouteConfig('hello', 100, 60);
+      const key = 'legitimate-traffic-test-key-123';
+      const responses = await Promise.all(Array.from({length: 20}, (_, i) =>
+        request(`http://localhost:${i % 2 ? PORT_A : PORT_B}`).get('/hello').set('X-API-Key', key)));
+      expect(responses.every(r => r.status === 200 && r.headers['x-risk-level'] === 'Low')).toBe(true);
+      expect(new Set(responses.map(r => r.headers['x-ratelimit-remaining'])).size).toBe(20);
+    });
+
+    it('decays risk by elapsed time without learning from suspicious traffic', async () => {
+      const id = 'decay-test';
+      const policy = { ...PolicyService.defaults, frequency10s: 2, repeatedEndpoint60s: 3, recoveryPoints: 10 };
+      let result;
+      for (let i=0; i<5; i++) result = await BehaviorService.decide(id,'hello',policy,'test:quota','luaSliding',2,60);
+      expect(result.behavior.score).toBeGreaterThanOrEqual(policy.highThreshold);
+      const key = `bg:client:${id}`;
+      await redis.hset(key,'decayAt',Date.now()-45000);
+      await redis.del(key+':10',key+':60');
+      result = await BehaviorService.decide(id,'hello',policy,'test:quota','luaSliding',2,60);
+      expect(result.behavior.score).toBeLessThan(result.behavior.previousScore);
+      expect(result.behavior.baselineRate).toBe(0);
+    });
+
+    it('isolates static and adaptive decisions and computes retry after a reduced quota', async () => {
+      const policy = { ...PolicyService.defaults, frequency10s: 2, repeatedEndpoint60s: 3 };
+      let adaptive, traditional;
+      for (let i=0; i<12; i++) {
+        adaptive=await BehaviorService.decide('adaptive','hello',policy,'adaptive:test','luaSliding',10,60);
+        traditional=await BehaviorService.decide('static','hello',{...policy,adaptiveEnabled:false},'static:test','luaSliding',10,60);
+      }
+      expect(adaptive.limit).toBeLessThan(traditional.limit);
+      expect(traditional.limit).toBe(10);
+      expect(adaptive.retryAfter).toBeGreaterThan(0);
+      expect(adaptive.behavior.score).toBe(traditional.behavior.score);
+    });
+
+    it('waits for enough historical admissions to expire when quota decreases', async () => {
+      const policy = { ...PolicyService.defaults, adaptiveEnabled:false };
+      const now=Date.now();
+      await redis.zadd('retry:test',now-50000,'a',now-40000,'b',now-10000,'c');
+      const result = await BehaviorService.decide('retry-id','hello',policy,'retry:test','luaSliding',1,60);
+      expect(result.allowed).toBe(false);
+      expect(result.retryAfter).toBeGreaterThanOrEqual(49);
+      expect(result.retryAfter).toBeLessThanOrEqual(51);
+    });
+
+    it('runs a real bounded workload with isolated mode identities', async () => {
+      config.ALGORITHM = 'luaSliding';
+      process.env.TRAFFIC_TARGET = `http://localhost:${PORT_A}`;
+      const token = jwt.sign({id:1,email:'test@example.com',role:'admin'},process.env.JWT_SECRET);
+      const authorization = `Bearer ${token}`;
+      try {
+        const created = await request(`http://localhost:${PORT_A}`).post('/api/admin/traffic')
+          .set('Authorization',authorization).send({clients:[{identity:'real',endpoint:'/hello',rps:1,duration:1,concurrency:1,label:'legitimate'}],experiment:true,repetitions:1}).expect(202);
+        let job;
+        for (let i=0;i<30;i++) {
+          const response=await request(`http://localhost:${PORT_B}`).get('/api/admin/traffic/'+created.body.id).set('Authorization',authorization).expect(200);
+          job=response.body;
+          if (job.status!=='running') break;
+          await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        expect(job.status).toBe('completed');
+        expect(job.results.map(r=>r.mode)).toEqual(['static','adaptive']);
+        expect(job.rows.every(r=>r.status===200 && r.quota===100 && r.remaining===99)).toBe(true);
+        expect(job.rows).toHaveLength(2);
+      } finally { delete process.env.TRAFFIC_TARGET; }
+    });
+
     it('raises risk, stores dashboard data, and enforces an admin restriction across instances', async () => {
       config.ALGORITHM = 'luaSliding';
       await ConfigService.updateRouteConfig('hello', 3, 60);

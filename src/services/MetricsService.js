@@ -2,6 +2,7 @@ const redis = require('../config/redis');
 
 let allowedRequests = 0;
 let blockedRequests = 0;
+let unavailableRequests = 0;
 let activeRequests = 0;
 let maxConcurrent = 0;
 let totalLatencyMs = 0;
@@ -24,6 +25,8 @@ function incrementBlocked() {
 /**
  * Tracks request concurrency.
  */
+function incrementUnavailable() { unavailableRequests++; }
+
 function incrementActiveRequests() {
   activeRequests++;
   if (activeRequests > maxConcurrent) {
@@ -54,7 +57,8 @@ function getMetrics() {
     : 0;
 
   return {
-    requests: allowedRequests + blockedRequests,
+    requests: allowedRequests + blockedRequests + unavailableRequests,
+    unavailable: unavailableRequests,
     blocked: blockedRequests,
     allowed: allowedRequests,
     activeRequests,
@@ -68,6 +72,7 @@ function getMetrics() {
 module.exports = {
   incrementAllowed,
   incrementBlocked,
+  incrementUnavailable,
   incrementActiveRequests,
   decrementActiveRequests,
   recordLatency,
