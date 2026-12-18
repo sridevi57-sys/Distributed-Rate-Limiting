@@ -55,6 +55,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
   });
 
   beforeEach(async () => {
+    await BehaviorService.waitForIdle();
     // Ensure clean state in Redis before each test
     await redis.flushdb();
 
@@ -209,8 +210,8 @@ describe('Distributed Rate Limiter Integration Tests', () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(found).toBe(true);
-      for (let i = 0; i < 30 && !alerts.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(alerts.some((alert) => alert.client_id === clientId)).toBe(true);
+      for (let i = 0; i < 30 && !alerts.some((alert) => alert.client_id === clientId); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(alerts.map((alert) => alert.client_id)).toContain(clientId);
       const overview = await request(`http://localhost:${PORT_B}`).get('/api/admin/overview').set('Authorization', `Bearer ${adminToken}`).expect(200);
       expect(overview.body.blocked).toBeGreaterThan(0);
       await request(`http://localhost:${PORT_A}`).post(`/api/admin/clients/${clientId}/restriction`)
