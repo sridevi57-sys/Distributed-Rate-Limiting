@@ -28,7 +28,7 @@ async function rateLimiter(req, res, next) {
   req.correlationId = correlationId;
   res.setHeader('X-Correlation-ID', correlationId);
   
-  const clientIdentifier = getClientIdentifier(req);
+  let clientIdentifier;
   const instance = process.env.INSTANCE_NAME || 'Unknown';
   const start = process.hrtime();
 
@@ -47,7 +47,12 @@ async function rateLimiter(req, res, next) {
   };
 
   try {
+    if (!require('../services/HistoryQueue').available()) throw new Error('History backpressure');
+    try { clientIdentifier = getClientIdentifier(req); }
+    catch (_) { cleanupActive(); return res.status(401).json({ error: 'Invalid traffic identity' }); }
+    const decisionStart = performance.now();
     const result = await RateLimiter.check(req, clientIdentifier);
+    result.decisionMs = performance.now() - decisionStart;
     checkedResult = result;
     allowed = result.allowed;
     remaining = result.remaining;
@@ -56,6 +61,11 @@ async function rateLimiter(req, res, next) {
     res.setHeader('X-RateLimit-Limit', result.limit);
     res.setHeader('X-RateLimit-Remaining', result.remaining);
     res.setHeader('X-Risk-Level', result.behavior.level);
+    res.setHeader('X-Serving-Instance', instance);
+    res.setHeader('X-Risk-Score', result.behavior.score);
+    res.setHeader('X-Base-Quota', result.baseLimit);
+    res.setHeader('X-Decision-Ms', result.decisionMs.toFixed(3));
+    if (req.trafficContext) res.setHeader('X-BG-Decision', Buffer.from(JSON.stringify(result)).toString('base64url'));
 
     // Attach listeners to track completion and decrement concurrency
     res.on('finish', () => {

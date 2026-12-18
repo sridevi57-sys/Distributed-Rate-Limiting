@@ -24,6 +24,7 @@ router.post('/auth/login', wrap(async (req, res) => {
   res.json({ token, admin: { email: row.rows[0].email } });
 }));
 router.use(requireAdmin);
+router.use('/research', require('./research'));
 router.get('/me', (req, res) => res.json({ email: req.admin.email }));
 
 router.get('/overview', wrap(async (req, res) => {
@@ -44,7 +45,7 @@ router.get('/analytics', wrap(async (req, res) => {
     pool.query(`SELECT date_trunc('minute',at) time, count(*)::int requests FROM request_logs WHERE at > now()-interval '10 minutes' GROUP BY 1 ORDER BY 1`),
   ]);
   const values = forecast.rows.map((r) => r.requests);
-  const estimate = values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0;
+  const estimate = Math.round(values.reduce((a, b) => a + b, 0) / 10);
   res.json({ clients: clients.rows, timeline: timeline.rows, prediction: { nextMinuteRequests: estimate, method: '10-minute moving average', samples: values.length } });
 }));
 
@@ -135,7 +136,7 @@ router.put('/policy', wrap(async (req, res) => {
 }));
 router.get('/settings', wrap(async (req, res) => {
   const pg = await pool.query('SELECT 1');
-  res.json({ admin: req.admin.email, redis: redis.status, postgres: pg.rowCount ? 'ready' : 'unavailable', policy: await PolicyService.get() });
+  res.json({ admin: req.admin.email, redis: redis.status, postgres: pg.rowCount ? 'ready' : 'unavailable', history: require('../services/HistoryQueue').status(), policy: await PolicyService.get() });
 }));
 
 module.exports = router;

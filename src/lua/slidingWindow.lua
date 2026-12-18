@@ -22,7 +22,9 @@ if count > limit then
     redis.call('ZREM', key, member)
 
     -- Get the oldest request in the set to determine when the window slides next
-    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    -- With a reduced quota, enough entries must expire to fall below the NEW limit.
+    local position = math.max(0, count - 1 - limit)
+    local oldest = redis.call('ZRANGE', key, position, position, 'WITHSCORES')
     local retryAfter = window
 
     if oldest and #oldest >= 2 then

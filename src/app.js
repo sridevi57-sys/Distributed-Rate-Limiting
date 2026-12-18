@@ -167,6 +167,15 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocs));
 // Mount config router (bypasses global rate limiter for admin updates)
 app.use('/', configRouter);
 app.use('/api/admin', adminRouter);
+app.get('/health/live', (req,res)=>res.json({status:'UP',instance:process.env.INSTANCE_NAME || 'A'}));
+app.get('/health/ready', async (req,res)=>{
+  try {
+    await Promise.all([require('./config/redis').ping(),require('./db').pool.query('SELECT 1')]);
+    const history=require('./services/HistoryQueue').status();
+    res.status(history.pending<history.capacity?200:503).json({status:history.pending<history.capacity?'ready':'backpressure',instance:process.env.INSTANCE_NAME || 'A',history});
+  } catch (_) { res.status(503).json({status:'unavailable',instance:process.env.INSTANCE_NAME || 'A'}); }
+});
+app.use('/', healthRouter);
 
 // Apply rate limiter globally to all other incoming requests
 app.use(rateLimiter);

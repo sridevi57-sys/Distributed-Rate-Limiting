@@ -18,6 +18,7 @@ function requireAdmin(req, res, next) {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') || '')?.[1];
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     req.admin = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (req.admin.role !== 'admin') return res.status(403).json({ error: 'Administrator role required' });
     next();
   } catch (_) { res.status(401).json({ error: 'Invalid token' }); }
 }

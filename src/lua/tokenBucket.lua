@@ -14,6 +14,7 @@ if not tokens then
     tokens = capacity
     lastRefill = now
 else
+    tokens = math.min(capacity, tokens)
     -- Calculate refilled tokens since last refill check
     local elapsed = now - lastRefill
     if elapsed > 0 then

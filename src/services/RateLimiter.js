@@ -40,28 +40,31 @@ async function check(req, clientIdentifier) {
 
   // Retrieve limit and window dynamically from ConfigService (caching + Redis)
   const routeConfig = await ConfigService.getRouteConfig(routeName);
-  const policy = await PolicyService.get();
+  const ctx = req.trafficContext;
+  const policy = ctx?.policy || await PolicyService.get();
   const behavior = await BehaviorService.observe(identifier, path, policy);
-  const baseLimit = routeName === 'global' ? policy.defaultLimit : routeConfig.limit;
-  const window = routeName === 'global' ? policy.defaultWindow : routeConfig.window;
+  const baseLimit = ctx?.baseLimit || (routeName === 'global' ? policy.defaultLimit : routeConfig.limit);
+  const window = ctx?.window || (routeName === 'global' ? policy.defaultWindow : routeConfig.window);
+  const adaptive = ctx ? ctx.mode === 'adaptive' : policy.adaptiveEnabled;
   const multipliers = { Low: 1, Medium: policy.mediumMultiplier, High: policy.highMultiplier, Critical: policy.criticalMultiplier };
-  const limit = policy.adaptiveEnabled ? Math.max(1, Math.floor(baseLimit * multipliers[behavior.level])) : baseLimit;
+  const limit = adaptive ? Math.max(1, Math.floor(baseLimit * multipliers[behavior.level])) : baseLimit;
 
   if (behavior.restrictionSeconds > 0) {
-    return { allowed: false, remaining: 0, retryAfter: behavior.restrictionSeconds, limit, route: path, routeName, clientId: identifier, behavior };
+    return { allowed: false, remaining: 0, retryAfter: behavior.restrictionSeconds, limit, baseLimit, window, reason: 'Temporary administrator restriction', route: path, routeName, clientId: identifier, behavior };
   }
 
   // Generate Redis key using central utility
-  const key = keyGenerator.generateKey(routeName, identifier);
+  const algorithm = ctx?.algorithm || config.ALGORITHM;
+  const key = ctx ? `rl:${algorithm}:${routeName}:${identifier}` : keyGenerator.generateKey(routeName, identifier);
 
   // Retrieve algorithm strategy
-  const strategy = registry[config.ALGORITHM];
+  const strategy = registry[algorithm];
   if (!strategy) {
     throw new Error(`Strategy '${config.ALGORITHM}' not registered in strategy registry.`);
   }
 
   // Execute algorithm validation
-  const result = await strategy.allowRequest(key, limit, window);
+  const result = await require('../strategies/atomic').check(algorithm,key,limit,window,identifier,adaptive?policy:null,baseLimit);
 
   return {
     ...result,
@@ -69,6 +72,8 @@ async function check(req, clientIdentifier) {
     routeName,
     clientId: identifier,
     behavior,
+    baseLimit, window, algorithm, mode: adaptive ? 'adaptive' : 'static',
+    reason: result.allowed ? 'Within effective quota' : 'Effective quota exhausted',
   };
 }
 
