@@ -7,6 +7,7 @@ const { Server } = require('socket.io');
 const bcrypt = require('bcryptjs');
 const { pool, migrate, prune } = require('./db');
 const PolicyService = require('./services/PolicyService');
+const BehaviorService = require('./services/BehaviorService');
 
 const PORT = process.env.PORT || 3000;
 let server;
@@ -104,6 +105,7 @@ const gracefulShutdown = (signal) => {
       // Close all Redis client connections
       try {
         clearInterval(pruneTimer);
+        await BehaviorService.waitForIdle();
         if (eventsSub) await eventsSub.quit();
         await ConfigService.close();
         await redis.quit();

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const redis = require('../config/redis');
 const { pool } = require('../db');
+const pendingWrites = new Set();
 
 const script = `
 local now=tonumber(ARGV[1]); local endpoint=ARGV[2]; local fail=tonumber(ARGV[3]); local cfg=cjson.decode(ARGV[4]);
@@ -88,4 +89,15 @@ async function record(req, result, latencyMs) {
   await redis.publish('bg:events', JSON.stringify({ type: 'request', data: { clientId, riskScore: behavior.score, allowed, status: result.status } }));
 }
 
-module.exports = { identify, level, observe, record };
+function persist(req, result, latencyMs) {
+  const write = record(req, result, latencyMs);
+  pendingWrites.add(write);
+  write.then(() => pendingWrites.delete(write), () => pendingWrites.delete(write));
+  return write;
+}
+
+async function waitForIdle() {
+  await Promise.allSettled([...pendingWrites]);
+}
+
+module.exports = { identify, level, observe, persist, waitForIdle };

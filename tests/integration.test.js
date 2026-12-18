@@ -8,6 +8,7 @@ const config = require('../src/config/rateLimiterConfig');
 const jwt = require('jsonwebtoken');
 const { migrate, pool } = require('../src/db');
 const PolicyService = require('../src/services/PolicyService');
+const BehaviorService = require('../src/services/BehaviorService');
 const crypto = require('crypto');
 
 describe('Distributed Rate Limiter Integration Tests', () => {
@@ -35,6 +36,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
     // Terminate servers
     await new Promise((resolve) => serverA.close(resolve));
     await new Promise((resolve) => serverB.close(resolve));
+    await BehaviorService.waitForIdle();
 
     // Close Redis subscription and connections
     await ConfigService.close();

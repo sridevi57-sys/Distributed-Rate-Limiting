@@ -65,7 +65,7 @@ async function rateLimiter(req, res, next) {
       const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);
 
       MetricsService.recordLatency(durationMs);
-      BehaviorService.record(req, { ...checkedResult, status: res.statusCode }, durationMs)
+      BehaviorService.persist(req, { ...checkedResult, status: res.statusCode }, durationMs)
         .catch((error) => console.error('[monitor] Persistence failed:', error.message));
 
       if (allowed) {
