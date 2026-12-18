@@ -9,11 +9,17 @@ const jwt = require('jsonwebtoken');
 const { migrate, pool } = require('../src/db');
 const PolicyService = require('../src/services/PolicyService');
 const BehaviorService = require('../src/services/BehaviorService');
+const { Server } = require('socket.io');
+const socketClient = require('socket.io-client');
+const { attachRealtime } = require('../src/realtime');
 const crypto = require('crypto');
 
 describe('Distributed Rate Limiter Integration Tests', () => {
   let serverA;
   let serverB;
+  let ioServer;
+  let realtime;
+  let alertSocket;
   const PORT_A = 3002;
   const PORT_B = 3003;
 
@@ -30,11 +36,15 @@ describe('Distributed Rate Limiter Integration Tests', () => {
     // Start two real HTTP servers for testing distributed behaviors
     serverA = http.createServer(app).listen(PORT_A);
     serverB = http.createServer(app).listen(PORT_B);
+    ioServer = new Server(serverA);
+    realtime = await attachRealtime(ioServer);
   });
 
   afterAll(async () => {
     // Terminate servers
-    await new Promise((resolve) => serverA.close(resolve));
+    if (alertSocket) alertSocket.disconnect();
+    await realtime.close();
+    await new Promise((resolve) => ioServer.close(resolve));
     await new Promise((resolve) => serverB.close(resolve));
     await BehaviorService.waitForIdle();
 
@@ -178,6 +188,10 @@ describe('Distributed Rate Limiter Integration Tests', () => {
       const key = 'integration-client-unique-key-12345';
       const clientId = crypto.createHmac('sha256', process.env.CLIENT_HASH_SECRET || process.env.JWT_SECRET).update(`key:${key}`).digest('hex').slice(0, 32);
       const adminToken = jwt.sign({ id: 1, email: 'test@example.com', role: 'admin' }, process.env.JWT_SECRET);
+      const alerts = [];
+      alertSocket = socketClient(`http://localhost:${PORT_A}`, { auth: { token: adminToken }, transports: ['websocket'] });
+      alertSocket.on('alert', (alert) => alerts.push(alert));
+      await new Promise((resolve, reject) => { alertSocket.once('connect', resolve); alertSocket.once('connect_error', reject); });
       for (let i = 0; i < 26; i++) {
         await request(`http://localhost:${i % 2 ? PORT_A : PORT_B}`).get('/hello').set('X-API-Key', key);
       }
@@ -195,6 +209,8 @@ describe('Distributed Rate Limiter Integration Tests', () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(found).toBe(true);
+      for (let i = 0; i < 30 && !alerts.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(alerts.some((alert) => alert.client_id === clientId)).toBe(true);
       const overview = await request(`http://localhost:${PORT_B}`).get('/api/admin/overview').set('Authorization', `Bearer ${adminToken}`).expect(200);
       expect(overview.body.blocked).toBeGreaterThan(0);
       await request(`http://localhost:${PORT_A}`).post(`/api/admin/clients/${clientId}/restriction`)
@@ -203,6 +219,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
       expect(Number(restricted.headers['retry-after'])).toBeGreaterThan(0);
       await request(`http://localhost:${PORT_A}`).delete(`/api/admin/clients/${clientId}/restriction`)
         .set('Authorization', `Bearer ${adminToken}`).expect(200);
+      alertSocket.disconnect();
     });
   });
 });

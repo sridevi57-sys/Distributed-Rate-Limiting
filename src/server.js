@@ -8,10 +8,11 @@ const bcrypt = require('bcryptjs');
 const { pool, migrate, prune } = require('./db');
 const PolicyService = require('./services/PolicyService');
 const BehaviorService = require('./services/BehaviorService');
+const { attachRealtime } = require('./realtime');
 
 const PORT = process.env.PORT || 3000;
 let server;
-let eventsSub;
+let realtime;
 let pruneTimer;
 
 async function bootstrap() {
@@ -56,23 +57,7 @@ async function bootstrap() {
     // Start Express server
     server = http.createServer(app);
     const io = new Server(server, { cors: { origin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173' } });
-    io.use((socket, next) => {
-      try {
-        const token = socket.handshake.auth.token;
-        const jwt = require('jsonwebtoken');
-        socket.admin = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-        next();
-      } catch (_) { next(new Error('Unauthorized')); }
-    });
-    io.on('connection', (socket) => {
-      const milliseconds = Math.max(0, socket.admin.exp * 1000 - Date.now());
-      const timeout = setTimeout(() => socket.disconnect(true), milliseconds);
-      socket.on('disconnect', () => clearTimeout(timeout));
-    });
-    eventsSub = redis.duplicate();
-    await eventsSub.connect();
-    await eventsSub.subscribe('bg:events');
-    eventsSub.on('message', (_, raw) => { try { const event = JSON.parse(raw); io.emit(event.type, event.data); } catch (e) { console.error('[events]', e.message); } });
+    realtime = await attachRealtime(io);
     pruneTimer = setInterval(async () => { try { await prune(await PolicyService.get()); } catch (e) { console.error('[retention]', e.message); } }, 86400000);
     server.listen(PORT, () => {
       console.log(`Server is running on port ${PORT}`);
@@ -84,7 +69,7 @@ async function bootstrap() {
 }
 
 // Graceful shutdown handler
-const gracefulShutdown = (signal) => {
+const gracefulShutdown = async (signal) => {
   console.log(`\n[Server] Received ${signal}. Starting graceful shutdown...`);
 
   // Enforce a simple safety timeout to force termination if active connections take too long to close
@@ -94,6 +79,10 @@ const gracefulShutdown = (signal) => {
   }, 10000);
 
   if (server) {
+    if (realtime) {
+      try { await realtime.close(); }
+      catch (error) { console.error('[Server] Realtime shutdown failed:', error.message); }
+    }
     // Stop accepting new HTTP requests and wait for pending requests to finish
     server.close(async (err) => {
       if (err) {
@@ -106,7 +95,6 @@ const gracefulShutdown = (signal) => {
       try {
         clearInterval(pruneTimer);
         await BehaviorService.waitForIdle();
-        if (eventsSub) await eventsSub.quit();
         await ConfigService.close();
         await redis.quit();
         await pool.end();
