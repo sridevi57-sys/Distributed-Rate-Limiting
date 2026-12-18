@@ -188,7 +188,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
       await ConfigService.updateRouteConfig('hello', 3, 60);
       const key = 'integration-client-unique-key-12345';
       const clientId = crypto.createHmac('sha256', process.env.CLIENT_HASH_SECRET || process.env.JWT_SECRET).update(`key:${key}`).digest('hex').slice(0, 32);
-      const adminToken = jwt.sign({ id: 1, email: 'test@example.com', role: 'admin' }, process.env.JWT_SECRET);
+      const adminToken = jwt.sign({ id: 1, email: 'test@example.com', role: 'admin' }, process.env.JWT_SECRET, { expiresIn: '1h' });
       const alerts = [];
       alertSocket = socketClient(`http://localhost:${PORT_A}`, { auth: { token: adminToken }, transports: ['websocket'] });
       alertSocket.on('alert', (alert) => alerts.push(alert));
