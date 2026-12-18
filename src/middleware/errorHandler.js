@@ -9,17 +9,14 @@
  */
 function errorHandler(err, req, res, next) {
   const instance = process.env.INSTANCE_NAME || 'Unknown';
-  const requestId = req.requestId || 'N/A';
+  const requestId = req.correlationId || 'N/A';
   const timestamp = new Date().toISOString();
 
-  // Log the complete error stack trace to the console
-  console.error(`[${timestamp}] [${instance}] [Request ID: ${requestId}] Error: ${err.message}`);
-  if (err.stack) {
-    console.error(err.stack);
-  }
+  console.error(JSON.stringify({ timestamp, instance, requestId, error: err.name || 'Error' }));
 
   const statusCode = err.status || err.statusCode || 500;
   
+  if (res.headersSent) return next(err);
   res.status(statusCode).json({
     error: {
       message: statusCode === 500 ? 'Internal Server Error' : err.message,

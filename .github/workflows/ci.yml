@@ -11,6 +11,19 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: behavior
+          POSTGRES_PASSWORD: behavior
+          POSTGRES_DB: behaviorguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U behavior -d behaviorguard"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
       redis:
         image: redis:7-alpine
         ports:
@@ -41,4 +54,8 @@ jobs:
         run: npm test
         env:
           REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgres://behavior:behavior@localhost:5432/behaviorguard
+          JWT_SECRET: ci-test-secret-with-at-least-32-characters
           NODE_ENV: test
+      - name: Build dashboard
+        run: cd frontend && npm ci && npm run build

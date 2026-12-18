@@ -16,6 +16,10 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1",
+    "socket.io": "^4.8.1",
     "autocannon": "^8.0.0",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",

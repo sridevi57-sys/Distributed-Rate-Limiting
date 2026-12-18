@@ -2,12 +2,26 @@ require('dotenv').config();
 const redis = require('./config/redis');
 const ConfigService = require('./services/ConfigService');
 const app = require('./app');
+const http = require('http');
+const { Server } = require('socket.io');
+const bcrypt = require('bcryptjs');
+const { pool, migrate, prune } = require('./db');
+const PolicyService = require('./services/PolicyService');
 
 const PORT = process.env.PORT || 3000;
 let server;
+let eventsSub;
+let pruneTimer;
 
 async function bootstrap() {
   try {
+    if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) throw new Error('JWT_SECRET must be at least 32 characters');
+    await migrate();
+    if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      if (process.env.ADMIN_PASSWORD.length < 12) throw new Error('ADMIN_PASSWORD must be at least 12 characters');
+      const hash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12);
+      await pool.query('INSERT INTO admin_users(email,password_hash) VALUES($1,$2) ON CONFLICT(email) DO NOTHING', [process.env.ADMIN_EMAIL.toLowerCase(), hash]);
+    }
     // Attempt initial connection to Redis
     console.log('Connecting to Redis...');
     try {
@@ -33,12 +47,33 @@ async function bootstrap() {
     // Initialize the configuration service (caching/PubSub)
     try {
       await ConfigService.init();
+      await PolicyService.initialize();
     } catch (configErr) {
       console.warn(`[ConfigService Warn] Configuration sync initialization failed: ${configErr.message}`);
     }
 
     // Start Express server
-    server = app.listen(PORT, () => {
+    server = http.createServer(app);
+    const io = new Server(server, { cors: { origin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173' } });
+    io.use((socket, next) => {
+      try {
+        const token = socket.handshake.auth.token;
+        const jwt = require('jsonwebtoken');
+        socket.admin = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+        next();
+      } catch (_) { next(new Error('Unauthorized')); }
+    });
+    io.on('connection', (socket) => {
+      const milliseconds = Math.max(0, socket.admin.exp * 1000 - Date.now());
+      const timeout = setTimeout(() => socket.disconnect(true), milliseconds);
+      socket.on('disconnect', () => clearTimeout(timeout));
+    });
+    eventsSub = redis.duplicate();
+    await eventsSub.connect();
+    await eventsSub.subscribe('bg:events');
+    eventsSub.on('message', (_, raw) => { try { const event = JSON.parse(raw); io.emit(event.type, event.data); } catch (e) { console.error('[events]', e.message); } });
+    pruneTimer = setInterval(async () => { try { await prune(await PolicyService.get()); } catch (e) { console.error('[retention]', e.message); } }, 86400000);
+    server.listen(PORT, () => {
       console.log(`Server is running on port ${PORT}`);
     });
   } catch (error) {
@@ -68,8 +103,11 @@ const gracefulShutdown = (signal) => {
 
       // Close all Redis client connections
       try {
+        clearInterval(pruneTimer);
+        if (eventsSub) await eventsSub.quit();
         await ConfigService.close();
         await redis.quit();
+        await pool.end();
         console.log('[Server] Redis connections closed successfully.');
         clearTimeout(forceExitTimeout);
         process.exit(0);

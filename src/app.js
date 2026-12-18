@@ -7,16 +7,25 @@ const healthRouter = require('./routes/health');
 const expensiveRouter = require('./routes/expensive');
 const metricsRouter = require('./routes/metrics');
 const configRouter = require('./routes/config');
+const adminRouter = require('./routes/admin');
 const rateLimiter = require('./middleware/rateLimiter');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
 
 // Trust proxy header configuration for accurate client IPs behind load balancers
-app.set('trust proxy', true);
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 0));
 
 // Body parser middleware
 app.use(express.json());
+app.use((req, res, next) => {
+  const origin = process.env.FRONTEND_ORIGIN || 'http://localhost:5173';
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-API-Key');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 // Configure Swagger OpenAPI documentation options
 const swaggerOptions = {
@@ -157,6 +166,7 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocs));
 
 // Mount config router (bypasses global rate limiter for admin updates)
 app.use('/', configRouter);
+app.use('/api/admin', adminRouter);
 
 // Apply rate limiter globally to all other incoming requests
 app.use(rateLimiter);

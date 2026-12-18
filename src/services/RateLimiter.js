@@ -2,6 +2,8 @@ const config = require('../config/rateLimiterConfig');
 const registry = require('../strategies/strategyRegistry');
 const keyGenerator = require('../utils/keyGenerator');
 const ConfigService = require('./ConfigService');
+const PolicyService = require('./PolicyService');
+const BehaviorService = require('./BehaviorService');
 
 /**
  * Default helper to extract client IP from the request.
@@ -21,7 +23,7 @@ function getClientIdentifier(req) {
  * @returns {Promise<{allowed: boolean, remaining: number, retryAfter: number, limit: number, route: string, routeName: string}>}
  */
 async function check(req, clientIdentifier) {
-  const identifier = clientIdentifier || getClientIdentifier(req);
+  const identifier = clientIdentifier || BehaviorService.identify(req);
   const path = req.path;
 
   let routeName = 'global';
@@ -37,7 +39,17 @@ async function check(req, clientIdentifier) {
   }
 
   // Retrieve limit and window dynamically from ConfigService (caching + Redis)
-  const { limit, window } = await ConfigService.getRouteConfig(routeName);
+  const routeConfig = await ConfigService.getRouteConfig(routeName);
+  const policy = await PolicyService.get();
+  const behavior = await BehaviorService.observe(identifier, path, policy);
+  const baseLimit = routeName === 'global' ? policy.defaultLimit : routeConfig.limit;
+  const window = routeName === 'global' ? policy.defaultWindow : routeConfig.window;
+  const multipliers = { Low: 1, Medium: policy.mediumMultiplier, High: policy.highMultiplier, Critical: policy.criticalMultiplier };
+  const limit = policy.adaptiveEnabled ? Math.max(1, Math.floor(baseLimit * multipliers[behavior.level])) : baseLimit;
+
+  if (behavior.restrictionSeconds > 0) {
+    return { allowed: false, remaining: 0, retryAfter: behavior.restrictionSeconds, limit, route: path, routeName, clientId: identifier, behavior };
+  }
 
   // Generate Redis key using central utility
   const key = keyGenerator.generateKey(routeName, identifier);
@@ -55,6 +67,8 @@ async function check(req, clientIdentifier) {
     ...result,
     route: path,
     routeName,
+    clientId: identifier,
+    behavior,
   };
 }
 

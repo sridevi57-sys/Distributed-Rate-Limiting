@@ -7,7 +7,7 @@ WORKDIR /usr/src/app
 COPY --chown=node:node package*.json ./
 
 # Install only production dependencies
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # Copy source code with correct ownership
 COPY --chown=node:node . .

@@ -1,6 +1,7 @@
 const RateLimiter = require('../services/RateLimiter');
 const { generateRequestId } = require('../utils/requestId');
 const MetricsService = require('../services/MetricsService');
+const BehaviorService = require('../services/BehaviorService');
 
 /**
  * Returns the identity representing the client.
@@ -10,7 +11,7 @@ const MetricsService = require('../services/MetricsService');
  * @returns {string} Client identity
  */
 function getClientIdentifier(req) {
-  return req.ip;
+  return BehaviorService.identify(req);
 }
 
 /**
@@ -22,7 +23,8 @@ async function rateLimiter(req, res, next) {
   MetricsService.incrementActiveRequests();
 
   // Read or generate Correlation ID
-  const correlationId = req.headers['x-correlation-id'] || generateRequestId();
+  const suppliedId = req.headers['x-correlation-id'];
+  const correlationId = typeof suppliedId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(suppliedId) ? suppliedId : generateRequestId();
   req.correlationId = correlationId;
   res.setHeader('X-Correlation-ID', correlationId);
   
@@ -34,6 +36,7 @@ async function rateLimiter(req, res, next) {
   let allowed = false;
   let remaining = 0;
   let activeDecremented = false;
+  let checkedResult;
 
   // Cleanup helper to decrement active requests exactly once
   const cleanupActive = () => {
@@ -45,12 +48,14 @@ async function rateLimiter(req, res, next) {
 
   try {
     const result = await RateLimiter.check(req, clientIdentifier);
+    checkedResult = result;
     allowed = result.allowed;
     remaining = result.remaining;
 
     // Set standard rate limiting headers
     res.setHeader('X-RateLimit-Limit', result.limit);
     res.setHeader('X-RateLimit-Remaining', result.remaining);
+    res.setHeader('X-Risk-Level', result.behavior.level);
 
     // Attach listeners to track completion and decrement concurrency
     res.on('finish', () => {
@@ -60,6 +65,8 @@ async function rateLimiter(req, res, next) {
       const durationMs = Math.round(diff[0] * 1e3 + diff[1] * 1e-6);
 
       MetricsService.recordLatency(durationMs);
+      BehaviorService.record(req, { ...checkedResult, status: res.statusCode }, durationMs)
+        .catch((error) => console.error('[monitor] Persistence failed:', error.message));
 
       if (allowed) {
         MetricsService.incrementAllowed();
@@ -73,7 +80,7 @@ async function rateLimiter(req, res, next) {
         requestId: correlationId,
         instance,
         method: req.method,
-        path: req.originalUrl,
+        path: req.path,
         status: res.statusCode,
         remaining: allowed ? remaining : 0,
         latencyMs: durationMs,
@@ -108,11 +115,11 @@ async function rateLimiter(req, res, next) {
       requestId: correlationId,
       instance,
       method: req.method,
-      path: req.originalUrl,
+      path: req.path,
       status: 503,
       remaining: 0,
       latencyMs: durationMs,
-      error: error.message,
+      error: 'rate_limit_unavailable',
     }));
 
     return res.status(503).json({

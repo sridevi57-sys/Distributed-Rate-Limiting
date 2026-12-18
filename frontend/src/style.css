@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body { @apply bg-canvas text-slate-100 antialiased; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+.card { @apply rounded-2xl border border-line bg-panel p-5 shadow-lg shadow-black/10; }
+.input { @apply w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent; }
+.button { @apply rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-canvas transition hover:brightness-110 disabled:opacity-50; }
+.button-muted { @apply rounded-lg border border-line px-4 py-2 text-sm text-slate-200 transition hover:bg-slate-800; }
+.table-wrap { @apply overflow-x-auto rounded-2xl border border-line bg-panel; }
+table { @apply w-full text-left text-sm; }
+th { @apply bg-slate-900/60 px-4 py-3 font-medium text-slate-400; }
+td { @apply border-t border-line px-4 py-3 text-slate-200; }
+.status-Low { @apply bg-emerald-400/10 text-emerald-300; }
+.status-Medium { @apply bg-amber-400/10 text-amber-300; }
+.status-High { @apply bg-orange-400/10 text-orange-300; }
+.status-Critical { @apply bg-rose-400/10 text-rose-300; }

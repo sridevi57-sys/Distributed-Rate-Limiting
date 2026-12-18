@@ -1,9 +1,14 @@
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-for-integration-tests-only';
 const request = require('supertest');
 const http = require('http');
 const app = require('../src/app');
 const redis = require('../src/config/redis');
 const ConfigService = require('../src/services/ConfigService');
 const config = require('../src/config/rateLimiterConfig');
+const jwt = require('jsonwebtoken');
+const { migrate, pool } = require('../src/db');
+const PolicyService = require('../src/services/PolicyService');
+const crypto = require('crypto');
 
 describe('Distributed Rate Limiter Integration Tests', () => {
   let serverA;
@@ -12,11 +17,14 @@ describe('Distributed Rate Limiter Integration Tests', () => {
   const PORT_B = 3003;
 
   beforeAll(async () => {
+    await migrate();
+    await pool.query("INSERT INTO admin_users(id,email,password_hash) VALUES(1,'test@example.com','test-only') ON CONFLICT(id) DO NOTHING");
     // Start Redis if not already active
     if (redis.status !== 'ready' && redis.status !== 'connecting') {
       await redis.connect();
     }
     await ConfigService.init();
+    await PolicyService.initialize();
 
     // Start two real HTTP servers for testing distributed behaviors
     serverA = http.createServer(app).listen(PORT_A);
@@ -31,6 +39,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
     // Close Redis subscription and connections
     await ConfigService.close();
     await redis.quit();
+    await pool.end();
   });
 
   beforeEach(async () => {
@@ -147,6 +156,7 @@ describe('Distributed Rate Limiter Integration Tests', () => {
       // Perform administrative update to Server A
       await request(`http://localhost:${PORT_A}`)
         .put('/config/hello')
+        .set('Authorization', `Bearer ${jwt.sign({ id: 1, email: 'test@example.com', role: 'admin' }, process.env.JWT_SECRET || 'test-secret')}`)
         .send({ limit: 2, window: 60 })
         .expect(200);
 
@@ -156,6 +166,41 @@ describe('Distributed Rate Limiter Integration Tests', () => {
       // Server B should now reflect the new limit of 2 (1 request was already consumed)
       await request(`http://localhost:${PORT_B}`).get('/hello').expect(200); // 2nd request
       await request(`http://localhost:${PORT_B}`).get('/hello').expect(429); // 3rd request (blocked!)
+    });
+  });
+
+  describe('BehaviorGuard integration', () => {
+    it('raises risk, stores dashboard data, and enforces an admin restriction across instances', async () => {
+      config.ALGORITHM = 'luaSliding';
+      await ConfigService.updateRouteConfig('hello', 3, 60);
+      const key = 'integration-client-unique-key-12345';
+      const clientId = crypto.createHmac('sha256', process.env.CLIENT_HASH_SECRET || process.env.JWT_SECRET).update(`key:${key}`).digest('hex').slice(0, 32);
+      const adminToken = jwt.sign({ id: 1, email: 'test@example.com', role: 'admin' }, process.env.JWT_SECRET);
+      for (let i = 0; i < 26; i++) {
+        await request(`http://localhost:${i % 2 ? PORT_A : PORT_B}`).get('/hello').set('X-API-Key', key);
+      }
+      let highRisk;
+      for (let i = 0; i < 10; i++) {
+        highRisk = await request(`http://localhost:${PORT_A}`).get('/hello').set('X-API-Key', key);
+        if (['High', 'Critical'].includes(highRisk.headers['x-risk-level'])) break;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      expect(['High', 'Critical']).toContain(highRisk.headers['x-risk-level']);
+      let found = false;
+      for (let i = 0; i < 30; i++) {
+        const row = await pool.query('SELECT count(*)::int count FROM request_logs WHERE client_id=$1', [clientId]);
+        if (row.rows[0].count >= 20) { found = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(found).toBe(true);
+      const overview = await request(`http://localhost:${PORT_B}`).get('/api/admin/overview').set('Authorization', `Bearer ${adminToken}`).expect(200);
+      expect(overview.body.blocked).toBeGreaterThan(0);
+      await request(`http://localhost:${PORT_A}`).post(`/api/admin/clients/${clientId}/restriction`)
+        .set('Authorization', `Bearer ${adminToken}`).send({ seconds: 120, reason: 'Integration test restriction' }).expect(200);
+      const restricted = await request(`http://localhost:${PORT_B}`).get('/hello').set('X-API-Key', key).expect(429);
+      expect(Number(restricted.headers['retry-after'])).toBeGreaterThan(0);
+      await request(`http://localhost:${PORT_A}`).delete(`/api/admin/clients/${clientId}/restriction`)
+        .set('Authorization', `Bearer ${adminToken}`).expect(200);
     });
   });
 });

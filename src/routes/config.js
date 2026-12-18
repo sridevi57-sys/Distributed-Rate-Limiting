@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { z } = require('zod');
 const ConfigService = require('../services/ConfigService');
+const { requireAdmin, adminLimiter } = require('../middleware/adminAuth');
 
 // Define validation schemas
 const configSchema = z.object({
@@ -77,14 +78,14 @@ const routeSchema = z.enum(['hello', 'expensive', 'health'], {
  *       503:
  *         $ref: '#/components/responses/ServiceUnavailable'
  */
-router.put('/config/:route', async (req, res, next) => {
+router.put('/config/:route', adminLimiter, requireAdmin, async (req, res, next) => {
   try {
     // 1. Validate route path parameter
     const routeValidation = routeSchema.safeParse(req.params.route);
     if (!routeValidation.success) {
       return res.status(400).json({
         error: 'Validation Error',
-        details: routeValidation.error.errors.map(err => err.message),
+        details: routeValidation.error.issues.map(err => err.message),
       });
     }
 
@@ -93,7 +94,7 @@ router.put('/config/:route', async (req, res, next) => {
     if (!bodyValidation.success) {
       return res.status(400).json({
         error: 'Validation Error',
-        details: bodyValidation.error.errors.map(err => `${err.path.join('.')}: ${err.message}`),
+        details: bodyValidation.error.issues.map(err => `${err.path.join('.')}: ${err.message}`),
       });
     }
 
